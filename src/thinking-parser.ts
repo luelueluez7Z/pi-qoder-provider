@@ -159,22 +159,52 @@ export class ThinkingTagParser {
       // Keep the legacy bare-word fallback one-shot; normal prose after a
       // thinking block may contain " thinking" or " response". XML can repeat.
       if (this.thinkingExtracted && variant.open === " thinking") continue;
-      let openPos = this.textBuffer.indexOf(variant.open);
-      if (variant.open === " thinking" && openPos !== -1) {
-        const next = this.textBuffer[openPos + variant.open.length];
-        if (next === undefined) {
-          pendingBareOpenPos = openPos;
-          openPos = -1;
-        } else if (/\s/.test(next)) {
-          // " thinking about ..." is prose, not a legacy marker.
-          openPos = -1;
+      if (variant.open === " thinking") {
+        // Legacy bare-word markers have no angle brackets, so any prose that
+        // happens to contain " thinking" ("`🧠 thinking`", "thinking.length",
+        // " thinking about ...") could look like one. Accept an opener only
+        // when the word is attached to content (a letter or digit follows)
+        // and a matching closer is present; otherwise hold from a possible
+        // opener until more chunks arrive (finalize flushes it as text if it
+        // never closes).
+        let searchFrom = 0;
+        while (true) {
+          const barePos = this.textBuffer.indexOf(variant.open, searchFrom);
+          if (barePos === -1) break;
+          const next = this.textBuffer[barePos + variant.open.length];
+          if (next === undefined) {
+            if (pendingBareOpenPos === -1) pendingBareOpenPos = barePos;
+            break;
+          }
+          if (!/[\p{L}\p{N}]/u.test(next)) {
+            // " thinking about ...", "`🧠 thinking`", "thinking.length" are prose.
+            searchFrom = barePos + variant.open.length;
+            continue;
+          }
+          const bareClosePos = this.textBuffer.indexOf(variant.close, barePos + variant.open.length);
+          if (bareClosePos === -1) {
+            if (pendingBareOpenPos === -1) pendingBareOpenPos = barePos;
+            searchFrom = barePos + variant.open.length;
+            continue;
+          }
+          if (bestOpenPos === -1 || barePos < bestOpenPos) {
+            bestOpenPos = barePos;
+            bestOpenVariant = variant;
+          }
+          if (bestClosePos === -1 || bareClosePos < bestClosePos) {
+            bestClosePos = bareClosePos;
+            bestCloseVariant = variant;
+          }
+          break;
         }
+        continue;
       }
+      const openPos = this.textBuffer.indexOf(variant.open);
       if (openPos !== -1 && (bestOpenPos === -1 || openPos < bestOpenPos)) {
         bestOpenPos = openPos;
         bestOpenVariant = variant;
       }
-      const closePos = variant.open.startsWith("<") ? this.textBuffer.indexOf(variant.close) : -1;
+      const closePos = this.textBuffer.indexOf(variant.close);
       if (closePos !== -1 && (bestClosePos === -1 || closePos < bestClosePos)) {
         bestClosePos = closePos;
         bestCloseVariant = variant;

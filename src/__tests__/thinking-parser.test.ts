@@ -92,6 +92,28 @@ describe("ThinkingTagParser", () => {
     }
   });
 
+  it("does not treat prose containing 'thinking' followed by punctuation as a bare marker", () => {
+    for (const input of [
+      "tidy 会把思考显示成 `🧠 thinking` 行，然后继续输出正文。",
+      "Next: text.length + thinking.length = ? Then keep going.",
+      'The word " thinking" or " response" appears in this sentence.',
+      "( thinking) and thinking, done.",
+    ]) {
+      const result = createOutput();
+      const parser = new ThinkingTagParser(result, createMockStream().stream);
+      parser.processChunk(input);
+      parser.finalize();
+      expect(result.content).toEqual([{ type: "text", text: input }]);
+    }
+  });
+
+  it("flushes an unmatched bare opener as text instead of swallowing the rest", () => {
+    const parser = new ThinkingTagParser(output, stream);
+    parser.processChunk("before  thinkingstill working");
+    parser.finalize();
+    expect(output.content).toEqual([{ type: "text", text: "before  thinkingstill working" }]);
+  });
+
   it("keeps ordinary bare words in prose after an XML thinking block", () => {
     const parser = new ThinkingTagParser(output, stream);
     parser.processChunk("<think>thought</think>I am thinking about the response.");
