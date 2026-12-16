@@ -3,10 +3,37 @@ import {
   deriveQoderThinking,
   formatQoderPriceFactor,
   getCachedModelConfig,
+  qoderCatalogEntries,
   staticCnModels,
   staticModels,
   ZERO_COST,
 } from "../models.js";
+
+describe("qoderCatalogEntries", () => {
+  it("includes app-only models, retains chat-only models and prefers app metadata", () => {
+    const app = [
+      { key: "auto", enable: true },
+      { key: "fast", enable: true },
+      { key: "xmodel", display_name: "MiMo-V2.6-Pro", enable: true },
+    ];
+    const chat = [
+      { key: "auto", enable: true },
+      { key: "performance", enable: true },
+      { key: "fast", display_name: "old", enable: true },
+    ];
+    const result = qoderCatalogEntries({ app, chat });
+    expect(result.map((entry) => entry.key)).toEqual(["auto", "performance", "fast", "xmodel"]);
+    expect(result.find((entry) => entry.key === "fast")).toBe(app[1]);
+    expect(result.find((entry) => entry.key === "xmodel")?.display_name).toBe("MiMo-V2.6-Pro");
+  });
+
+  it("supports responses with just one scene or neither", () => {
+    const entry = { key: "xmodel", enable: true };
+    expect(qoderCatalogEntries({ app: [entry] })).toEqual([entry]);
+    expect(qoderCatalogEntries({ chat: [entry] })).toEqual([entry]);
+    expect(qoderCatalogEntries({})).toEqual([]);
+  });
+});
 
 describe("static model catalogs", () => {
   it("global catalog mirrors the live catalog's model set", () => {

@@ -47,6 +47,20 @@ export interface QoderModelEntry {
   [key: string]: unknown;
 }
 
+/** Merge app and chat catalogs, preferring app metadata and preserving chat-only models. */
+export function qoderCatalogEntries(listing: { app?: QoderModelEntry[]; chat?: QoderModelEntry[] }): QoderModelEntry[] {
+  const app = Array.isArray(listing.app) ? listing.app : [];
+  const chat = Array.isArray(listing.chat) ? listing.chat : [];
+  const entries = [...app];
+  let after = -1;
+  for (const entry of chat) {
+    const index = entries.findIndex((candidate) => candidate.key === entry.key);
+    if (index >= 0) after = index;
+    else entries.splice(++after, 0, entry);
+  }
+  return entries;
+}
+
 export interface QoderModelDef {
   id: string;
   name: string;
@@ -624,17 +638,17 @@ export async function updateQoderModelsCache(
         });
       }
       if (!response.ok) return null;
-      return (await response.json()) as { chat?: QoderModelEntry[] };
+      return (await response.json()) as { app?: QoderModelEntry[]; chat?: QoderModelEntry[] };
     });
     if (!resData) return;
 
-    const chatModels = resData.chat || [];
-    if (chatModels.length === 0) return;
+    const catalogModels = qoderCatalogEntries(resData);
+    if (catalogModels.length === 0) return;
 
     const newModels: QoderModelDef[] = [];
     const configs: Record<string, QoderModelEntry> = {};
 
-    for (const entry of chatModels) {
+    for (const entry of catalogModels) {
       const key = entry.key;
       if (!key || !entry.enable) continue;
 
