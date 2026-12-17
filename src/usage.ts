@@ -1,5 +1,5 @@
 import type { OAuthCredentials } from "@earendil-works/pi-ai";
-import { getQoderManageUrl, getQoderMode, getQoderUsageURL, isQoderCNMode } from "./cosy.js";
+import { getQoderManageUrl, getQoderMode, getQoderRegionHeaders, getQoderUsageURL, isQoderCNMode } from "./cosy.js";
 import { withQoderHttpTimeout } from "./http.js";
 
 interface QoderQuota {
@@ -36,13 +36,15 @@ export interface QoderProviderUsage {
 }
 
 async function fetchQoderUsageForMode(credentials: OAuthCredentials, mode: string): Promise<QoderProviderUsage> {
+  const usageURL = getQoderUsageURL(mode);
   const raw = await withQoderHttpTimeout("usage request", undefined, async (signal) => {
-    const response = await fetch(getQoderUsageURL(mode), {
+    const response = await fetch(usageURL, {
       method: "GET",
       headers: {
         Authorization: `Bearer ${credentials.access}`,
         Accept: "application/json",
         "User-Agent": "pi-provider-qoder",
+        ...getQoderRegionHeaders(usageURL),
       },
       signal,
     });
@@ -150,13 +152,15 @@ export async function checkQoderQuota(
     return { exhausted: false };
   }
   try {
+    const usageURL = getQoderUsageURL(mode);
     const raw = await withQoderHttpTimeout("quota request", parentSignal, async (signal) => {
-      const response = await fetch(getQoderUsageURL(mode), {
+      const response = await fetch(usageURL, {
         method: "GET",
         headers: {
           Authorization: `Bearer ${access}`,
           Accept: "application/json",
           "User-Agent": "pi-provider-qoder",
+          ...getQoderRegionHeaders(usageURL),
         },
         signal,
       });

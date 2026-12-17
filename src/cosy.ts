@@ -25,20 +25,13 @@ XcW+ML9FoCI6AOvOzwIDAQAB
 
 // Client identity constants. Out-of-date values cause the model endpoint to
 // return a reduced catalog, so keep these aligned with the current Qoder CLI.
-const IDE_VERSION = "1.1.38";
+const IDE_VERSION = "1.1.114";
 const CLIENT_TYPE = "5";
 const DATA_POLICY = "disagree";
 const LOGIN_VERSION = "v2";
 const MACHINE_TYPE_MAGIC = "5";
 
-const MACHINE_OS =
-  process.platform === "win32"
-    ? process.arch === "arm64"
-      ? "aarch64_windows"
-      : "x86_64_windows"
-    : process.arch === "arm64"
-      ? "aarch64_linux"
-      : "x86_64_linux";
+const MACHINE_OS = `${process.arch === "arm64" ? "aarch64" : process.arch === "x64" ? "x86_64" : process.arch}_${process.platform}`;
 
 const MODE_ENV = process.env.QODER_REGION || process.env.QODER_BACKEND || process.env.QODER_MODE || "";
 
@@ -147,7 +140,7 @@ export function getQoderBaseUrl(mode?: string): string {
     const url = getQoderVPCServiceUrl("gateway", override) || override || "https://gateway.qoder.com.cn/";
     return url.endsWith("/") ? url : `${url}/`;
   }
-  return "https://api3.qoder.sh/";
+  return "https://api.qoder.sh/";
 }
 
 export function getQoderOpenApiUrl(mode?: string): string {
@@ -156,7 +149,7 @@ export function getQoderOpenApiUrl(mode?: string): string {
     const url = getQoderVPCServiceUrl("openapi", override) || override || "https://openapi.qoder.com.cn";
     return url.replace(/\/+$/, "");
   }
-  return "https://openapi.qoder.sh";
+  return "https://api.qoder.sh";
 }
 
 export function getQoderCenterUrl(mode?: string): string {
@@ -199,9 +192,31 @@ export function getQoderUsageURL(mode?: string): string {
   return `${getQoderOpenApiUrl(mode)}/api/v2/quota/usage`;
 }
 
+// qodercli tags each global endpoint origin with its region during endpoint
+// election. The global gateway answers 404 "Region Not Found" without the
+// header (e.g. api.qoder.sh needs region 2, the api3 inference host region 3).
+const QODER_REGION_BY_ORIGIN: Record<string, string> = {
+  "https://api.qoder.sh": "2",
+  "https://api3.qoder.sh": "3",
+  "https://api2.qoder.sh": "2",
+  "https://api6.qoder.com.cn": "6",
+  "https://center.qoder.sh": "2",
+};
+
+export function getQoderRegionHeaders(requestURL: string): Record<string, string> {
+  try {
+    const region = QODER_REGION_BY_ORIGIN[new URL(requestURL).origin];
+    if (region) return { "X-Qoder-Region": region };
+  } catch {}
+  return {};
+}
+
 /** Token refresh endpoint (device-flow credentials). */
 export function getQoderRefreshURL(mode?: string): string {
-  return `${getQoderCenterUrl(mode)}/algo/api/v3/user/refresh_token`;
+  if (isQoderCNMode(mode)) {
+    return `${getQoderCenterUrl(mode)}/algo/api/v3/user/refresh_token`;
+  }
+  return `${getQoderOpenApiUrl(mode)}/api/v1/deviceToken/refresh`;
 }
 
 /** Public or VPC tenant dashboard origin (no trailing slash). */
@@ -480,6 +495,7 @@ export function buildAuthHeaders(
     "Cosy-Organization-Tags": "",
     "Login-Version": LOGIN_VERSION,
     "X-Request-Id": crypto.randomUUID(),
+    ...getQoderRegionHeaders(requestURL),
   };
 }
 

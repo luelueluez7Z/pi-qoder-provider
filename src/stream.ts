@@ -18,13 +18,13 @@ import {
   createQoderQueueError,
   formatQoderHttpError,
   formatQoderUpstreamError,
-  getQoderChatURL,
   logCosyRequest,
   logCosyResponse,
   QoderQueueError,
 } from "./cosy.js";
 import { isQoderDebugEnabled, logDebug } from "./debug-log.js";
 import { type DsmlToolCall, DsmlToolParser } from "./dsml.js";
+import { getQoderGatewayChatURLs, isQoderTransportError, reportQoderEndpointFailure } from "./endpoints.js";
 import { withQoderHttpTimeout } from "./http.js";
 import { waitForQoderEnvironmentLogin } from "./oauth.js";
 import { prepareQoderRequest } from "./prepare.js";
@@ -46,6 +46,23 @@ function logStreamDebug(event: string, details: Record<string, unknown>): void {
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Node's fetch() reports every transport failure as a bare TypeError("fetch
+ * failed") with the real reason attached as `cause`. Surface the cause code so
+ * a user-facing error can tell DNS (EAI_AGAIN/ENOTFOUND), connect timeouts
+ * (UND_ERR_CONNECT_TIMEOUT) and resets (ECONNRESET) apart.
+ */
+function describeTransportError(error: unknown): string {
+  if (error instanceof TypeError && error.message === "fetch failed") {
+    const cause = (error as { cause?: { code?: unknown; message?: unknown } }).cause;
+    const code = typeof cause?.code === "string" ? cause.code : undefined;
+    const message = typeof cause?.message === "string" ? cause.message : undefined;
+    const detail = [code, message].filter(Boolean).join(": ");
+    if (detail) return `fetch failed (${detail})`;
+  }
+  return describeError(error);
 }
 
 function describeErrorDetails(error: unknown): Record<string, unknown> {
@@ -139,25 +156,36 @@ function delayWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-/**
- * Idle timeout (ms) before a stream with no data is declared hung, from
- * QODER_IDLE_TIMEOUT_MS (default 60000; 0 disables). Guards against the
- * upstream answering HTTP 200 and then never streaming (e.g. quota exhausted).
- */
-function parseIdleTimeout(): number {
-  const raw = process.env.QODER_IDLE_TIMEOUT_MS;
-  if (raw === undefined || raw.trim() === "") return 60_000;
+function parseTimeoutEnv(name: string, defaultMs: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return defaultMs;
   const n = Number.parseInt(raw, 10);
-  if (Number.isNaN(n) || n < 0) return 60_000;
+  if (Number.isNaN(n) || n < 0) return defaultMs;
   return n;
 }
 
+/**
+ * First-payload timeout (ms) before a stream that has not delivered any byte
+ * yet is declared hung, from QODER_FIRST_PAYLOAD_TIMEOUT_MS (default 120000,
+ * matching qodercli; 0 disables).
+ */
+function parseFirstPayloadTimeout(): number {
+  return parseTimeoutEnv("QODER_FIRST_PAYLOAD_TIMEOUT_MS", 120_000);
+}
+
+/**
+ * Idle timeout (ms) between stream reads once data has started flowing, from
+ * QODER_IDLE_TIMEOUT_MS (default 300000, matching qodercli; 0 disables).
+ * Guards against the upstream answering HTTP 200 and then going silent
+ * (e.g. quota exhausted or a stalled model stream).
+ */
+function parseIdleTimeout(): number {
+  return parseTimeoutEnv("QODER_IDLE_TIMEOUT_MS", 300_000);
+}
+
+/** Total stream lifetime (ms), from QODER_STREAM_TIMEOUT_MS (default 0 = disabled, matching qodercli). */
 function parseStreamTimeout(): number {
-  const raw = process.env.QODER_STREAM_TIMEOUT_MS;
-  if (raw === undefined || raw.trim() === "") return 5 * 60_000;
-  const n = Number.parseInt(raw, 10);
-  if (Number.isNaN(n) || n < 0) return 5 * 60_000;
-  return n;
+  return parseTimeoutEnv("QODER_STREAM_TIMEOUT_MS", 0);
 }
 
 const MAX_SSE_BUFFER_CHARS = 8 * 1024 * 1024;
@@ -301,6 +329,7 @@ export function streamQoder(
         const attemptStartedAt = Date.now();
         const innerController = new AbortController();
         let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+        let connectedChatURL = "";
         let requestId = "";
         let readCount = 0;
         let totalReadBytes = 0;
@@ -437,35 +466,72 @@ export function streamQoder(
             toolCount: Array.isArray(reqBody.tools) ? reqBody.tools.length : 0,
           });
 
-          const chatURL = getQoderChatURL(providerMode);
-
-          const headers = buildAuthHeaders(encodedBytes, chatURL, {
-            userID,
-            authToken: accessToken,
-            name,
-            email,
-            machineID,
-          });
-          logCosyRequest("POST", chatURL, headers);
-
           const modelSource = modelConfig.source || "system";
 
-          const response = await withQoderHttpTimeout("chat connection", innerController.signal, (signal) =>
-            fetch(chatURL, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                Accept: "text/event-stream",
-                "Cache-Control": "no-cache",
-                "Accept-Encoding": "identity",
-                "X-Model-Key": qoderModel,
-                "X-Model-Source": modelSource,
-                ...headers,
-              },
-              body: encodedBytes,
-              signal,
-            }),
-          );
+          // Connect with endpoint failover. qodercli elects its inference host
+          // among api.qoder.sh / api3.qoder.sh and switches domains on
+          // transport failure; a single pinned host surfaces TLS resets.
+          const chatURLs = await getQoderGatewayChatURLs(providerMode);
+          let chatURL = chatURLs[0];
+          let connectedResponse: Response | undefined;
+          for (let i = 0; i < chatURLs.length && !connectedResponse; i++) {
+            chatURL = chatURLs[i];
+            const headers = buildAuthHeaders(encodedBytes, chatURL, {
+              userID,
+              authToken: accessToken,
+              name,
+              email,
+              machineID,
+            });
+            logCosyRequest("POST", chatURL, headers);
+            try {
+              const candidate = await withQoderHttpTimeout("chat connection", innerController.signal, (signal) =>
+                fetch(chatURL, {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    Accept: "text/event-stream",
+                    "Cache-Control": "no-cache",
+                    "Accept-Encoding": "identity",
+                    "X-Model-Key": qoderModel,
+                    "X-Model-Source": modelSource,
+                    ...headers,
+                  },
+                  body: encodedBytes,
+                  signal,
+                }),
+              );
+              if (
+                i < chatURLs.length - 1 &&
+                (candidate.status === 502 || candidate.status === 503 || candidate.status === 504)
+              ) {
+                await candidate.body?.cancel().catch(() => {});
+                reportQoderEndpointFailure(chatURL);
+                logStreamDebug("endpoint-failover", {
+                  requestId,
+                  from: chatURL,
+                  status: candidate.status,
+                  endpointAttempt: i + 1,
+                });
+                continue;
+              }
+              connectedResponse = candidate;
+            } catch (error) {
+              if (innerController.signal.aborted || options?.signal?.aborted) throw error;
+              if (i === chatURLs.length - 1 || !isQoderTransportError(error)) throw error;
+              reportQoderEndpointFailure(chatURL);
+              logStreamDebug("endpoint-failover", {
+                requestId,
+                from: chatURL,
+                error: describeTransportError(error),
+                endpointAttempt: i + 1,
+              });
+            }
+          }
+          if (!connectedResponse) throw new Error("No Qoder endpoint available");
+          const response = connectedResponse;
+          connectedChatURL = chatURL;
+
           await withQoderHttpTimeout("chat response logging", innerController.signal, () =>
             logCosyResponse(chatURL, response),
           );
@@ -511,7 +577,10 @@ export function streamQoder(
           let protocolDone = false;
           let finishReasonSeen = false;
           const idleTimeoutMs = parseIdleTimeout();
+          const firstPayloadTimeoutMs = parseFirstPayloadTimeout();
           let lastDataAt = Date.now();
+          let receivedData = false;
+          const currentReadTimeoutMs = () => (receivedData ? idleTimeoutMs : firstPayloadTimeoutMs);
           const idleTimeoutError = () =>
             new Error(
               "Qoder 模型长时间未返回响应（可能积分已用完或服务繁忙），已中止本次请求。请检查 Qoder 账户额度或稍后重试。",
@@ -603,20 +672,23 @@ export function streamQoder(
             // Abort and surface a friendly message instead of spinning forever.
             let done: boolean | undefined;
             let value: Uint8Array | undefined;
-            if (idleTimeoutMs > 0) {
+            const readTimeoutMs = currentReadTimeoutMs();
+            if (readTimeoutMs > 0) {
               let readTimer: ReturnType<typeof setTimeout> | undefined;
-              const remainingIdleMs = Math.max(1, idleTimeoutMs - (Date.now() - lastDataAt));
+              const remainingIdleMs = Math.max(1, readTimeoutMs - (Date.now() - lastDataAt));
               const idle = new Promise<never>((_, reject) => {
                 readTimer = setTimeout(() => {
                   logStreamDebug("idle-timeout", {
                     requestId,
-                    timeoutMs: idleTimeoutMs,
+                    timeoutMs: readTimeoutMs,
+                    phase: receivedData ? "idle" : "first-payload",
                     elapsedMs: Date.now() - attemptStartedAt,
                     readCount,
                     totalReadBytes,
                     sseEventCount,
                     lastReadAgeMs: Date.now() - lastReadAt,
                   });
+                  reportQoderEndpointFailure(chatURL);
                   innerController.abort();
                   reject(idleTimeoutError());
                 }, remainingIdleMs);
@@ -650,6 +722,7 @@ export function streamQoder(
                 elapsedMs: readAt - attemptStartedAt,
               });
               lastDataAt = readAt;
+              receivedData = true;
               buffer += decoder.decode(value!, { stream: !transportDone });
               if (buffer.length > MAX_SSE_BUFFER_CHARS) {
                 throw new Error(`Qoder SSE event exceeded ${MAX_SSE_BUFFER_CHARS} characters`);
@@ -663,7 +736,8 @@ export function streamQoder(
                   elapsedMs: readAt - attemptStartedAt,
                 });
               }
-              if (idleTimeoutMs > 0 && Date.now() - lastDataAt >= idleTimeoutMs) {
+              if (readTimeoutMs > 0 && Date.now() - lastDataAt >= readTimeoutMs) {
+                reportQoderEndpointFailure(chatURL);
                 innerController.abort();
                 throw idleTimeoutError();
               }
@@ -1106,6 +1180,14 @@ export function streamQoder(
             totalReadBytes,
             sseEventCount,
           });
+          // A transport failure mid-stream (socket reset, premature EOF) cools
+          // this endpoint down so pi's retry lands on the other elected host.
+          const endpointFailure =
+            isQoderTransportError(error) ||
+            (error instanceof Error && error.message === "Qoder stream ended before a terminal response event");
+          if (connectedChatURL && endpointFailure) {
+            reportQoderEndpointFailure(connectedChatURL);
+          }
           if (streamTimedOut) {
             throw new Error("Qoder stream timeout: no terminal response was received");
           }
@@ -1246,7 +1328,7 @@ export function streamQoder(
         contentBlocks: output.content.length,
       });
       output.stopReason = options?.signal?.aborted ? "aborted" : "error";
-      output.errorMessage = e instanceof Error ? e.message : String(e);
+      output.errorMessage = describeTransportError(e);
       stream.push({ type: "error", reason: output.stopReason, error: output });
       try {
         stream.end();

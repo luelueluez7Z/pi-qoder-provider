@@ -8,6 +8,7 @@ import {
   getQoderCNPat,
   getQoderMode,
   getQoderRefreshURL,
+  getQoderRegionHeaders,
   getQoderUserEmailFallback,
   isQoderCNMode,
 } from "./cosy.js";
@@ -366,6 +367,9 @@ async function refreshQoderTokenForMode(credentials: OAuthCredentials, mode: str
 
   const refreshURL = getQoderRefreshURL(mode);
   try {
+    const refreshBody = isQoderCNMode(mode)
+      ? { refreshToken }
+      : { refresh_token: refreshToken, ...(machineID ? { machine_id: machineID } : {}) };
     const data = await withQoderHttpTimeout("token refresh", undefined, async (signal) => {
       const response = await fetch(refreshURL, {
         method: "POST",
@@ -374,21 +378,24 @@ async function refreshQoderTokenForMode(credentials: OAuthCredentials, mode: str
           Authorization: `Bearer ${credentials.access}`,
           Accept: "application/json",
           "User-Agent": "pi-provider-qoder",
+          ...getQoderRegionHeaders(refreshURL),
         },
-        body: JSON.stringify({ refreshToken }),
+        body: JSON.stringify(refreshBody),
         signal,
       });
       if (!response.ok) return null;
       return (await response.json()) as {
-        token: string;
+        device_token?: string;
+        token?: string;
+        access_token?: string;
         refresh_token?: string;
         expires_at?: string;
         expires_in?: number;
       };
     });
 
-    if (data) {
-      const newAccess = data.token;
+    const newAccess = data?.device_token || data?.token || data?.access_token;
+    if (data && newAccess) {
       const newRefresh = data.refresh_token || refreshToken;
 
       let expireMs = Date.now() + 30 * 24 * 60 * 60 * 1000;

@@ -6,12 +6,16 @@ import {
   getQoderBaseUrl,
   getQoderCNFriendlyModelInfo,
   getQoderMode,
-  getQoderModelListURL,
   isQoderCNMode,
   logCosyRequest,
   logCosyResponse,
 } from "./cosy.js";
 import { isQoderDebugEnabled, logDebug } from "./debug-log.js";
+import {
+  getQoderGatewayModelListURLs,
+  isQoderTransportError,
+  reportQoderEndpointFailure,
+} from "./endpoints.js";
 import { withQoderHttpTimeout } from "./http.js";
 
 export const ZERO_COST = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
@@ -104,7 +108,7 @@ export const staticModels: QoderModelDef[] = [
     name: "Auto",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: false,
     supportsEffort: false,
     input: ["text", "image"],
@@ -118,7 +122,7 @@ export const staticModels: QoderModelDef[] = [
     name: "Ultimate",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: true,
     supportsEffort: true,
     thinking: { mode: "effort", efforts: ["xhigh", "high", "low", "max", "medium"], defaultLevel: "high" },
@@ -133,7 +137,7 @@ export const staticModels: QoderModelDef[] = [
     name: "Efficient",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: false,
     supportsEffort: false,
     input: ["text", "image"],
@@ -147,7 +151,7 @@ export const staticModels: QoderModelDef[] = [
     name: "Sonus",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: true,
     supportsEffort: true,
     thinking: { mode: "effort", efforts: ["xhigh", "high", "low", "max", "medium"], defaultLevel: "high" },
@@ -162,7 +166,7 @@ export const staticModels: QoderModelDef[] = [
     name: "Cantus",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: true,
     supportsEffort: true,
     thinking: { mode: "effort", efforts: ["xhigh", "high", "low", "max", "medium"], defaultLevel: "high" },
@@ -177,7 +181,7 @@ export const staticModels: QoderModelDef[] = [
     name: "Qwen4-Max-Preview",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: true,
     supportsEffort: true,
     thinking: { mode: "effort", efforts: ["xhigh", "high", "low"], defaultLevel: "xhigh", canDisable: true },
@@ -192,7 +196,7 @@ export const staticModels: QoderModelDef[] = [
     name: "Qwen3.8-Max",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: true,
     supportsEffort: true,
     thinking: { mode: "effort", efforts: ["xhigh", "low", "medium"], defaultLevel: "medium", canDisable: true },
@@ -207,7 +211,7 @@ export const staticModels: QoderModelDef[] = [
     name: "Qwen3.8-Flash",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: true,
     supportsEffort: true,
     thinking: { mode: "effort", efforts: ["xhigh", "low", "medium"], defaultLevel: "medium", canDisable: true },
@@ -222,7 +226,7 @@ export const staticModels: QoderModelDef[] = [
     name: "Kimi-K3.1-Pro",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: true,
     supportsEffort: true,
     thinking: { mode: "effort", efforts: ["high", "low", "max"], defaultLevel: "high" },
@@ -237,7 +241,7 @@ export const staticModels: QoderModelDef[] = [
     name: "Kimi-K2.8-Preview",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: true,
     supportsEffort: true,
     thinking: { mode: "effort", efforts: ["high", "low", "max"], defaultLevel: "high" },
@@ -252,7 +256,7 @@ export const staticModels: QoderModelDef[] = [
     name: "GLM-5.3",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: true,
     supportsEffort: true,
     thinking: { mode: "effort", efforts: ["high", "low", "max"], defaultLevel: "high" },
@@ -267,7 +271,7 @@ export const staticModels: QoderModelDef[] = [
     name: "GLM-5.3-Flash",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: true,
     supportsEffort: true,
     thinking: { mode: "effort", efforts: ["high", "max"], defaultLevel: "max" },
@@ -282,7 +286,7 @@ export const staticModels: QoderModelDef[] = [
     name: "DeepSeek-V4-Pro",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: true,
     supportsEffort: true,
     thinking: { mode: "effort", efforts: ["high", "max"], defaultLevel: "max", canDisable: true },
@@ -297,7 +301,7 @@ export const staticModels: QoderModelDef[] = [
     name: "DeepSeek-Flash",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: true,
     supportsEffort: true,
     thinking: { mode: "effort", efforts: ["high", "max", "low"], defaultLevel: "high", canDisable: true },
@@ -312,7 +316,7 @@ export const staticModels: QoderModelDef[] = [
     name: "MiniMax-M3.1-Flash",
     api: "qoder-api",
     provider: "qoder",
-    baseUrl: "https://api3.qoder.sh/",
+    baseUrl: "https://api.qoder.sh/",
     reasoning: true,
     supportsEffort: true,
     thinking: { mode: "effort", efforts: ["xhigh", "high", "low", "max", "medium"], defaultLevel: "xhigh" },
@@ -615,31 +619,43 @@ export async function updateQoderModelsCache(
   email: string,
   mode: string = getQoderMode(),
 ): Promise<void> {
-  const modelListURL = getQoderModelListURL(mode);
+  const modelListURLs = await getQoderGatewayModelListURLs(mode);
   const startedAt = Date.now();
-  if (isQoderDebugEnabled()) logDebug("models", { event: "request", mode, url: modelListURL });
   try {
-    const headers = buildAuthHeaders(null, modelListURL, { userID, authToken, name, email });
-    logCosyRequest("GET", modelListURL, headers);
+    let resData: { app?: QoderModelEntry[]; chat?: QoderModelEntry[] } | null | undefined;
+    for (let i = 0; i < modelListURLs.length; i++) {
+      const modelListURL = modelListURLs[i];
+      if (isQoderDebugEnabled()) logDebug("models", { event: "request", mode, url: modelListURL });
+      try {
+        const headers = buildAuthHeaders(null, modelListURL, { userID, authToken, name, email });
+        logCosyRequest("GET", modelListURL, headers);
 
-    const resData = await withQoderHttpTimeout("model list request", undefined, async (signal) => {
-      const response = await fetch(modelListURL, {
-        method: "GET",
-        headers: { Accept: "application/json", ...headers },
-        signal,
-      });
-      await logCosyResponse(modelListURL, response);
-      if (isQoderDebugEnabled()) {
-        logDebug("models", {
-          event: "response",
-          mode,
-          status: response.status,
-          elapsedMs: Date.now() - startedAt,
+        resData = await withQoderHttpTimeout("model list request", undefined, async (signal) => {
+          const response = await fetch(modelListURL, {
+            method: "GET",
+            headers: { Accept: "application/json", ...headers },
+            signal,
+          });
+          await logCosyResponse(modelListURL, response);
+          if (isQoderDebugEnabled()) {
+            logDebug("models", {
+              event: "response",
+              mode,
+              status: response.status,
+              elapsedMs: Date.now() - startedAt,
+            });
+          }
+          if (response.status === 502 || response.status === 503 || response.status === 504) return undefined;
+          if (!response.ok) return null;
+          return (await response.json()) as { app?: QoderModelEntry[]; chat?: QoderModelEntry[] };
         });
+        if (resData !== undefined) break;
+        reportQoderEndpointFailure(modelListURL);
+      } catch (error) {
+        if (i === modelListURLs.length - 1 || !isQoderTransportError(error)) throw error;
+        reportQoderEndpointFailure(modelListURL);
       }
-      if (!response.ok) return null;
-      return (await response.json()) as { app?: QoderModelEntry[]; chat?: QoderModelEntry[] };
-    });
+    }
     if (!resData) return;
 
     const catalogModels = qoderCatalogEntries(resData);

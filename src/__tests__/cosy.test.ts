@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildAuthHeaders,
   createQoderQueueError,
   formatQoderUpstreamError,
   getQoderBaseUrl,
@@ -13,6 +14,7 @@ import {
   getQoderModelListURL,
   getQoderOpenApiUrl,
   getQoderRefreshURL,
+  getQoderRegionHeaders,
   getQoderUsageURL,
   getQoderUserEmailFallback,
   getQoderUserInfoURL,
@@ -27,7 +29,7 @@ describe("getQoderBaseUrl", () => {
     expect(getQoderBaseUrl("cn")).toBe("https://gateway.qoder.com.cn/");
   });
   it("returns global URL for global mode", () => {
-    expect(getQoderBaseUrl("global")).toBe("https://api3.qoder.sh/");
+    expect(getQoderBaseUrl("global")).toBe("https://api.qoder.sh/");
   });
 });
 
@@ -36,7 +38,7 @@ describe("getQoderOpenApiUrl", () => {
     expect(getQoderOpenApiUrl("cn")).toBe("https://openapi.qoder.com.cn");
   });
   it("returns global URL for global mode", () => {
-    expect(getQoderOpenApiUrl("global")).toBe("https://openapi.qoder.sh");
+    expect(getQoderOpenApiUrl("global")).toBe("https://api.qoder.sh");
   });
 });
 
@@ -54,14 +56,14 @@ describe("getQoderModelListURL", () => {
     expect(getQoderModelListURL("cn")).toBe("https://gateway.qoder.com.cn/algo/api/v2/model/list?Encode=1");
   });
   it("constructs correct global URL", () => {
-    expect(getQoderModelListURL("global")).toBe("https://api3.qoder.sh/algo/api/v2/model/list?Encode=1");
+    expect(getQoderModelListURL("global")).toBe("https://api.qoder.sh/algo/api/v2/model/list?Encode=1");
   });
 });
 
 describe("getQoderChatURL", () => {
   it("contains base URL and chat path", () => {
     const url = getQoderChatURL("global");
-    expect(url).toContain("https://api3.qoder.sh/");
+    expect(url).toContain("https://api.qoder.sh/");
     expect(url).toContain("algo/api/v2/service/pro/sse/agent_chat_generation");
     expect(url).toContain("Encode=1");
   });
@@ -72,19 +74,19 @@ describe("getQoderExchangeURL", () => {
     expect(getQoderExchangeURL("cn")).toBe("https://openapi.qoder.com.cn/api/v1/jobToken/exchange");
   });
   it("constructs correct global URL", () => {
-    expect(getQoderExchangeURL("global")).toBe("https://openapi.qoder.sh/api/v1/jobToken/exchange");
+    expect(getQoderExchangeURL("global")).toBe("https://api.qoder.sh/api/v1/jobToken/exchange");
   });
 });
 
 describe("getQoderUserInfoURL", () => {
   it("constructs correct URL", () => {
-    expect(getQoderUserInfoURL("global")).toBe("https://openapi.qoder.sh/api/v1/userinfo");
+    expect(getQoderUserInfoURL("global")).toBe("https://api.qoder.sh/api/v1/userinfo");
   });
 });
 
 describe("getQoderUsageURL", () => {
   it("constructs correct URL", () => {
-    expect(getQoderUsageURL("global")).toBe("https://openapi.qoder.sh/api/v2/quota/usage");
+    expect(getQoderUsageURL("global")).toBe("https://api.qoder.sh/api/v2/quota/usage");
   });
 });
 
@@ -93,7 +95,56 @@ describe("getQoderRefreshURL", () => {
     expect(getQoderRefreshURL("cn")).toBe("https://gateway.qoder.com.cn/algo/api/v3/user/refresh_token");
   });
   it("constructs correct global URL", () => {
-    expect(getQoderRefreshURL("global")).toBe("https://center.qoder.sh/algo/api/v3/user/refresh_token");
+    expect(getQoderRefreshURL("global")).toBe("https://api.qoder.sh/api/v1/deviceToken/refresh");
+  });
+});
+
+describe("getQoderRegionHeaders", () => {
+  it("adds the region header for api.qoder.sh", () => {
+    expect(getQoderRegionHeaders("https://api.qoder.sh/algo/api/v2/model/list?Encode=1")).toEqual({
+      "X-Qoder-Region": "2",
+    });
+    expect(getQoderRegionHeaders("https://api.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation")).toEqual({
+      "X-Qoder-Region": "2",
+    });
+  });
+  it("tags the other global endpoints with their qodercli region", () => {
+    expect(getQoderRegionHeaders("https://api3.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation")).toEqual({
+      "X-Qoder-Region": "3",
+    });
+    expect(getQoderRegionHeaders("https://api2.qoder.sh/algo/api/v1/ping")).toEqual({ "X-Qoder-Region": "2" });
+    expect(getQoderRegionHeaders("https://api6.qoder.com.cn/algo/api/v1/ping")).toEqual({ "X-Qoder-Region": "6" });
+    expect(getQoderRegionHeaders("https://center.qoder.sh/algo/api/v1/ping")).toEqual({ "X-Qoder-Region": "2" });
+  });
+  it("omits the region header for other hosts", () => {
+    expect(getQoderRegionHeaders("https://gateway.qoder.com.cn/algo/api/v2/model/list?Encode=1")).toEqual({});
+    expect(getQoderRegionHeaders("https://openapi.qoder.com.cn/api/v1/userinfo")).toEqual({});
+    expect(getQoderRegionHeaders("not a url")).toEqual({});
+  });
+});
+
+describe("buildAuthHeaders", () => {
+  const creds = {
+    userID: "user-1",
+    authToken: "dt-token",
+    name: "Tester",
+    email: "tester@example.com",
+    machineID: "machine-1",
+  };
+
+  it("signs the request and adds X-Qoder-Region for the global gateway", () => {
+    const url = getQoderModelListURL("global");
+    const headers = buildAuthHeaders(null, url, creds);
+    expect(headers.Authorization).toMatch(/^Bearer COSY\./);
+    expect(headers["Cosy-Version"]).toBe("1.1.114");
+    expect(headers["Cosy-Sigpath"]).toBe("/api/v2/model/list");
+    expect(headers["X-Qoder-Region"]).toBe("2");
+  });
+
+  it("omits X-Qoder-Region for the CN gateway", () => {
+    const url = getQoderModelListURL("cn");
+    const headers = buildAuthHeaders(null, url, creds);
+    expect(headers["X-Qoder-Region"]).toBeUndefined();
   });
 });
 

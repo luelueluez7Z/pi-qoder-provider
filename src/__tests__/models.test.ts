@@ -60,7 +60,7 @@ describe("static model catalogs", () => {
 
   it("all global models point at the global gateway", () => {
     for (const m of staticModels) {
-      expect(m.baseUrl).toBe("https://api3.qoder.sh/");
+      expect(m.baseUrl).toBe("https://api.qoder.sh/");
       expect(m.provider).toBe("qoder");
       expect(m.api).toBe("qoder-api");
     }

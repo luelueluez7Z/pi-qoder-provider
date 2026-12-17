@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
-import { getMachineId, getQoderMode, isQoderCNMode } from "./cosy.js";
+import { getMachineId, getQoderMode, getQoderOpenApiUrl, getQoderRegionHeaders, getQoderUserInfoURL, isQoderCNMode } from "./cosy.js";
 import { withQoderHttpTimeout } from "./http.js";
 import { credentialsFromPat } from "./pat.js";
 
@@ -119,7 +119,7 @@ async function runDeviceFlow(callbacks: OAuthLoginCallbacks): Promise<OAuthCrede
     instructions: "Click to sign in with your Qoder account in the browser.",
   });
 
-  const pollURL = `https://openapi.qoder.sh/api/v1/deviceToken/poll?nonce=${encodeURIComponent(nonce)}&verifier=${encodeURIComponent(codeVerifier)}&challenge_method=S256`;
+  const pollURL = `${getQoderOpenApiUrl("global")}/api/v1/deviceToken/poll?nonce=${encodeURIComponent(nonce)}&verifier=${encodeURIComponent(codeVerifier)}&challenge_method=S256`;
   const pollInterval = 2000;
   const maxAttempts = 90; // ~3 minutes
 
@@ -137,7 +137,11 @@ async function runDeviceFlow(callbacks: OAuthLoginCallbacks): Promise<OAuthCrede
       const response = await withQoderHttpTimeout("device token poll", getSignal(callbacks), (signal) =>
         fetch(pollURL, {
           method: "GET",
-          headers: { Accept: "application/json", "User-Agent": "pi-provider-qoder" },
+          headers: {
+            Accept: "application/json",
+            "User-Agent": "pi-provider-qoder",
+            ...getQoderRegionHeaders(pollURL),
+          },
           signal,
         }),
       );
@@ -172,13 +176,15 @@ async function runDeviceFlow(callbacks: OAuthLoginCallbacks): Promise<OAuthCrede
       let email = "";
       let name = "";
       try {
+        const userInfoURL = getQoderUserInfoURL("global");
         const userinfo = await withQoderHttpTimeout("device userinfo", getSignal(callbacks), async (signal) => {
-          const userinfoRes = await fetch("https://openapi.qoder.sh/api/v1/userinfo", {
+          const userinfoRes = await fetch(userInfoURL, {
             method: "GET",
             headers: {
               Authorization: `Bearer ${tokenData.token}`,
               Accept: "application/json",
               "User-Agent": "pi-provider-qoder",
+              ...getQoderRegionHeaders(userInfoURL),
             },
             signal,
           });

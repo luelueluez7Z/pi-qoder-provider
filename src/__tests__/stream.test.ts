@@ -10,6 +10,7 @@ import type {
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as debugLog from "../debug-log.js";
+import { resetQoderEndpointElection } from "../endpoints.js";
 import { streamQoder } from "../stream.js";
 import { resetQoderQuotaCache } from "../usage.js";
 
@@ -22,6 +23,16 @@ const QUOTA_OK_JSON = JSON.stringify({
 
 function jsonResponse(body: string): Response {
   return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+}
+
+/** Endpoint-election probe URL (GET /algo/api/v1/ping). */
+function isProbeUrl(url: string): boolean {
+  return url.includes("/algo/api/v1/ping");
+}
+
+/** Identity, quota and endpoint probes are not chat requests. */
+function isNonChatUrl(url: string): boolean {
+  return url.includes("/userinfo") || url.includes("/quota/usage") || isProbeUrl(url);
 }
 
 /** Build a single SSE `data:` line carrying a Qoder envelope. */
@@ -120,6 +131,9 @@ function mockFetch(body: string): typeof fetch {
     if (url.includes("/quota/usage")) {
       return jsonResponse(QUOTA_OK_JSON);
     }
+    if (isProbeUrl(url)) {
+      return jsonResponse("pong");
+    }
     return response;
   }) as unknown as typeof fetch;
 }
@@ -133,6 +147,9 @@ function openEndedFetch(body: string, onCancel: () => void): typeof fetch {
     }
     if (url.includes("/quota/usage")) {
       return jsonResponse(QUOTA_OK_JSON);
+    }
+    if (isProbeUrl(url)) {
+      return jsonResponse("pong");
     }
     const responseBody = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -155,6 +172,9 @@ function zeroProgressFetch(onCancel: () => void): typeof fetch {
     }
     if (url.includes("/quota/usage")) {
       return jsonResponse(QUOTA_OK_JSON);
+    }
+    if (isProbeUrl(url)) {
+      return jsonResponse("pong");
     }
     const responseBody = new ReadableStream<Uint8Array>({
       pull(controller) {
@@ -179,6 +199,9 @@ function sequenceFetch(bodies: string[]): typeof fetch {
     if (url.includes("/quota/usage")) {
       return jsonResponse(QUOTA_OK_JSON);
     }
+    if (isProbeUrl(url)) {
+      return jsonResponse("pong");
+    }
     const body = bodies[Math.min(call, bodies.length - 1)];
     call += 1;
     return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
@@ -186,10 +209,7 @@ function sequenceFetch(bodies: string[]): typeof fetch {
 }
 
 function chatFetchCalls(fetchMock: ReturnType<typeof vi.fn>): number {
-  return fetchMock.mock.calls.filter((c) => {
-    const url = String(c[0]);
-    return !url.includes("/userinfo") && !url.includes("/quota/usage");
-  }).length;
+  return fetchMock.mock.calls.filter((c) => !isNonChatUrl(String(c[0]))).length;
 }
 
 function makeModel(): Model<Api> {
@@ -256,9 +276,11 @@ describe("streamQoder", () => {
     globalThis.fetch = originalFetch;
     delete process.env.QODER_QUEUE_RETRY_MAX;
     delete process.env.QODER_IDLE_TIMEOUT_MS;
+    delete process.env.QODER_FIRST_PAYLOAD_TIMEOUT_MS;
     delete process.env.QODER_STREAM_TIMEOUT_MS;
     delete process.env.QODER_HTTP_TIMEOUT_MS;
     resetQoderQuotaCache();
+    resetQoderEndpointElection();
     vi.restoreAllMocks();
   });
 
@@ -321,7 +343,7 @@ describe("streamQoder", () => {
     expect(notices?.[0]).toMatchObject({ text: expect.stringContaining("1 张") });
 
     const calls = (fetchMock as unknown as ReturnType<typeof vi.fn>).mock.calls.filter((call) => {
-      return !String(call[0]).includes("/userinfo") && !String(call[0]).includes("/quota/usage");
+      return !isNonChatUrl(String(call[0]));
     });
     expect(calls).toHaveLength(3);
     for (const call of calls) {
@@ -389,7 +411,7 @@ describe("streamQoder", () => {
 
     const chatCalls = fetchMockCalls.mock.calls.filter((call) => {
       const url = String(call[0]);
-      return !url.includes("/userinfo") && !url.includes("/quota/usage");
+      return !isNonChatUrl(url);
     });
     expect(chatCalls).toHaveLength(2);
     const secondBody = Buffer.from(chatCalls[1][1]?.body as Buffer).toString("utf8");
@@ -425,7 +447,7 @@ describe("streamQoder", () => {
     expect(error?.error.errorMessage).toContain("after one retry");
     const chatCalls = fetchMockCalls.mock.calls.filter((call) => {
       const url = String(call[0]);
-      return !url.includes("/userinfo") && !url.includes("/quota/usage");
+      return !isNonChatUrl(url);
     });
     expect(chatCalls).toHaveLength(2);
   });
@@ -556,7 +578,7 @@ describe("streamQoder", () => {
     ]);
     expect(events.filter((event) => event.type === "toolcall_start")).toHaveLength(1);
     expect(done.message.usage.totalTokens).toBe(4);
-    const calls = fetchMock.mock.calls.filter((call) => !/userinfo|quota\/usage/.test(String(call[0])));
+    const calls = fetchMock.mock.calls.filter((call) => !isNonChatUrl(String(call[0])));
     expect(calls).toHaveLength(2);
     const request = JSON.parse(decodeQoderBody(Buffer.from(calls[1][1].body).toString("utf8")));
     const assistant = request.messages.find((message: { tool_calls?: unknown[] }) => message.tool_calls?.length === 2);
@@ -603,7 +625,7 @@ describe("streamQoder", () => {
     const events = await consume(streamQoder(makeModel(), makeContextWithTools(), { apiKey: "fake" }));
     expect(events.some((event) => event.type === "done")).toBe(true);
     expect(events.some((event) => event.type === "toolcall_start")).toBe(false);
-    const requests = fetchMock.mock.calls.filter((call) => !/userinfo|quota\/usage/.test(String(call[0])));
+    const requests = fetchMock.mock.calls.filter((call) => !isNonChatUrl(String(call[0])));
     const request = JSON.parse(decodeQoderBody(Buffer.from(requests[1][1].body).toString("utf8")));
     const assistant = request.messages.find((message: { tool_calls?: unknown[] }) => message.tool_calls?.length === 2);
     const results = request.messages.filter((message: { role: string }) => message.role === "tool");
@@ -623,7 +645,7 @@ describe("streamQoder", () => {
     const baseFetch = sequenceFetch([invalid]);
     let chats = 0;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (!/userinfo|quota\/usage/.test(String(input))) {
+      if (!isNonChatUrl(String(input))) {
         chats++;
         if (chats === 2) {
           controller.abort();
@@ -774,6 +796,7 @@ describe("streamQoder", () => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes("/userinfo")) return jsonResponse(JSON.stringify({ id: "user-test" }));
       if (url.includes("/quota/usage")) return jsonResponse(QUOTA_OK_JSON);
+      if (isProbeUrl(url)) return jsonResponse("pong");
       return await new Promise<Response>(() => {});
     }) as unknown as typeof fetch;
 
@@ -804,6 +827,7 @@ describe("streamQoder", () => {
 
   it("times out repeated empty reads without starving the event loop", async () => {
     process.env.QODER_IDLE_TIMEOUT_MS = "30";
+    process.env.QODER_FIRST_PAYLOAD_TIMEOUT_MS = "30";
     let cancelled = false;
     globalThis.fetch = zeroProgressFetch(() => {
       cancelled = true;
@@ -919,7 +943,7 @@ describe("streamQoder", () => {
     globalThis.fetch = fetchMock as unknown as typeof fetch;
     await consume(streamQoder(makeModel(), makeContext(), { apiKey: "fake" }));
 
-    const call = fetchMock.mock.calls.find((c) => !/userinfo|quota\/usage/.test(String(c[0])));
+    const call = fetchMock.mock.calls.find((c) => !isNonChatUrl(String(c[0])));
     expect(call, "expected a chat request").toBeDefined();
     const request = JSON.parse(decodeQoderBody(Buffer.from(call?.[1]?.body as Buffer).toString("utf8")));
     const mc = request.model_config;
@@ -1126,8 +1150,59 @@ describe("streamQoder", () => {
     expect(chatFetchCalls(globalThis.fetch as ReturnType<typeof vi.fn>)).toBe(0);
   });
 
-  it("aborts a hung stream after the idle timeout with a friendly message", async () => {
-    process.env.QODER_IDLE_TIMEOUT_MS = "100";
+  it("surfaces the transport cause of a bare fetch failure", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/userinfo")) return jsonResponse(JSON.stringify({ id: "user-test" }));
+      if (url.includes("/quota/usage")) return jsonResponse(QUOTA_OK_JSON);
+      const err = new TypeError("fetch failed");
+      (err as { cause?: unknown }).cause = { code: "EAI_AGAIN", message: "getaddrinfo EAI_AGAIN api.qoder.sh" };
+      throw err;
+    }) as unknown as typeof fetch;
+
+    const stream = streamQoder(makeModel(), makeContext(), { apiKey: "fake" });
+    const events = await consume(stream);
+
+    const err = events.find((e) => e.type === "error");
+    expect(err, "expected an error event for the transport failure").toBeDefined();
+    expect((err as { error: AssistantMessage }).error.errorMessage).toBe(
+      "fetch failed (EAI_AGAIN: getaddrinfo EAI_AGAIN api.qoder.sh)",
+    );
+  });
+
+  it("fails over to the other elected gateway when the first chat connection resets", async () => {
+    const attempts: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/userinfo")) return jsonResponse(JSON.stringify({ id: "user-test" }));
+      if (url.includes("/quota/usage")) return jsonResponse(QUOTA_OK_JSON);
+      if (isProbeUrl(url)) {
+        // Keep api.qoder.sh first in the election so the failover direction is deterministic.
+        if (url.includes("api3.qoder.sh")) await new Promise((resolve) => setTimeout(resolve, 25));
+        return jsonResponse("pong");
+      }
+      attempts.push(url);
+      if (url.startsWith("https://api.qoder.sh/")) {
+        const error = new TypeError("fetch failed");
+        (error as { cause?: unknown }).cause = {
+          code: "ECONNRESET",
+          message: "Client network socket disconnected before secure TLS connection was established",
+        };
+        throw error;
+      }
+      return new Response(SUCCESS_SSE, { status: 200, headers: { "content-type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+
+    const events = await consume(streamQoder(makeModel(), makeContext(), { apiKey: "fake" }));
+    const done = events.find((e) => e.type === "done");
+    expect(done, "expected a done event after failover").toBeDefined();
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]).toContain("https://api.qoder.sh/");
+    expect(attempts[1]).toContain("https://api3.qoder.sh/");
+  });
+
+  it("aborts a hung stream after the first-payload timeout with a friendly message", async () => {
+    process.env.QODER_FIRST_PAYLOAD_TIMEOUT_MS = "100";
     // The chat endpoint answers HTTP 200 but its body never delivers a byte
     // (the upstream behaviour when the quota is exhausted).
     const hanging = new ReadableStream({
@@ -1144,6 +1219,7 @@ describe("streamQoder", () => {
       if (url.includes("/quota/usage")) {
         return jsonResponse(QUOTA_OK_JSON);
       }
+      if (isProbeUrl(url)) return jsonResponse("pong");
       return new Response(hanging, { status: 200, headers: { "content-type": "text/event-stream" } });
     }) as unknown as typeof fetch;
 
@@ -1154,5 +1230,39 @@ describe("streamQoder", () => {
     expect(err, "expected an error event after the idle timeout").toBeDefined();
     const msg = (err as { error: AssistantMessage }).error;
     expect(msg.errorMessage).toMatch(/长时间未返回响应/);
+  });
+
+  it("uses the idle timeout after data has flowed, not the first-payload timeout", async () => {
+    process.env.QODER_FIRST_PAYLOAD_TIMEOUT_MS = "5000";
+    process.env.QODER_IDLE_TIMEOUT_MS = "50";
+    const encoder = new TextEncoder();
+    // One real SSE chunk arrives, then the upstream goes silent mid-stream.
+    const stalled = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(sseEnvelope(chunk({ content: "partial", role: "assistant" }))));
+        // Never enqueue more or close — the stream just stalls.
+      },
+    });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/userinfo")) {
+        return jsonResponse(JSON.stringify({ id: "user-test", email: "t@qoder.com", name: "T" }));
+      }
+      if (url.includes("/quota/usage")) {
+        return jsonResponse(QUOTA_OK_JSON);
+      }
+      if (isProbeUrl(url)) return jsonResponse("pong");
+      return new Response(stalled, { status: 200, headers: { "content-type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+
+    const stream = streamQoder(makeModel(), makeContext(), { apiKey: "fake" });
+    const startedAt = Date.now();
+    const events = await consume(stream);
+
+    const err = events.find((e) => e.type === "error");
+    expect(err, "expected an error event after the idle timeout").toBeDefined();
+    const msg = (err as { error: AssistantMessage }).error;
+    expect(msg.errorMessage).toMatch(/长时间未返回响应/);
+    expect(Date.now() - startedAt).toBeLessThan(2000);
   });
 });

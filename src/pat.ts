@@ -5,6 +5,7 @@ import {
   getQoderExchangeURL,
   getQoderJobTokenRefreshURL,
   getQoderMode,
+  getQoderRegionHeaders,
   getQoderUserEmailFallback,
   getQoderUserInfoURL,
   isQoderCNMode,
@@ -93,8 +94,9 @@ export function decodePatRefresh(refresh: string): {
  * The exchange endpoint does not require a COSY signature.
  */
 export async function exchangeJobToken(pat: string, mode: string = getQoderMode()): Promise<PatExchangeResult> {
+  const exchangeURL = getQoderExchangeURL(mode);
   const data = await withQoderHttpTimeout("PAT exchange", undefined, async (signal) => {
-    const res = await fetch(getQoderExchangeURL(mode), {
+    const res = await fetch(exchangeURL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -102,6 +104,7 @@ export async function exchangeJobToken(pat: string, mode: string = getQoderMode(
         "User-Agent": USER_AGENT,
         "Cosy-Version": "1.0.1",
         "Cosy-ClientType": "5",
+        ...getQoderRegionHeaders(exchangeURL),
       },
       body: JSON.stringify({ personal_token: pat }),
       signal,
@@ -109,9 +112,7 @@ export async function exchangeJobToken(pat: string, mode: string = getQoderMode(
 
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      throw new Error(
-        formatQoderHttpError("pat-exchange", res.status, res.statusText, text, getQoderExchangeURL(mode)),
-      );
+      throw new Error(formatQoderHttpError("pat-exchange", res.status, res.statusText, text, exchangeURL));
     }
 
     return (await res.json()) as {
@@ -154,8 +155,9 @@ export async function refreshJobToken(
     throw new Error("Qoder job token refresh requires a non-empty refresh_token (jrt-...)");
   }
 
+  const refreshURL = getQoderJobTokenRefreshURL(mode);
   const data = await withQoderHttpTimeout("job token refresh", undefined, async (signal) => {
-    const res = await fetch(getQoderJobTokenRefreshURL(mode), {
+    const res = await fetch(refreshURL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -163,6 +165,7 @@ export async function refreshJobToken(
         "User-Agent": USER_AGENT,
         "Cosy-Version": "1.0.1",
         "Cosy-ClientType": "5",
+        ...getQoderRegionHeaders(refreshURL),
       },
       body: JSON.stringify({ refresh_token: jobRefreshToken }),
       signal,
@@ -170,9 +173,7 @@ export async function refreshJobToken(
 
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      throw new Error(
-        formatQoderHttpError("pat-exchange", res.status, res.statusText, text, getQoderJobTokenRefreshURL(mode)),
-      );
+      throw new Error(formatQoderHttpError("pat-exchange", res.status, res.statusText, text, refreshURL));
     }
 
     return (await res.json()) as {
@@ -213,14 +214,16 @@ export async function fetchUserInfo(
   let email = "";
   let name = "";
   try {
+    const userInfoURL = getQoderUserInfoURL(mode);
     await withQoderHttpTimeout("userinfo request", parentSignal, async (signal) => {
-      const res = await fetch(getQoderUserInfoURL(mode), {
+      const res = await fetch(userInfoURL, {
         headers: {
           Authorization: `Bearer ${jobToken}`,
           Accept: "application/json",
           "User-Agent": USER_AGENT,
           "Cosy-Version": "1.0.1",
           "Cosy-ClientType": "5",
+          ...getQoderRegionHeaders(userInfoURL),
         },
         signal,
       });

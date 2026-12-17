@@ -80,18 +80,36 @@ Setting a CN PAT without a global PAT also auto-selects CN mode for the `qoder` 
 
 ### Transport
 
-The provider talks to the same endpoint qodercli uses. qodercli 1.1.62 elects
-`https://api3.qoder.sh` as its inference endpoint while its `model_server_transport`
-feature gate is disabled, so this provider follows that single path:
+The provider talks to the same endpoints qodercli uses and elects among the same
+inference gateway pool:
 
-- Endpoint: `POST https://api3.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation`
+- Inference endpoints: `api.qoder.sh` (region 2) and `api3.qoder.sh` (region 3)
+- Chat: `POST {endpoint}/algo/api/v2/service/pro/sse/agent_chat_generation`
+- Region routing: `X-Qoder-Region` set per gateway (`2` for api.qoder.sh, `3` for api3.qoder.sh)
 - Auth: COSY envelope signature (RSA + AES + MD5)
 - Body: `Encode=1` obfuscated JSON
 - Response: `{statusCodeValue, body}` envelopes
 - Tool calls: DSML/XML text in the content channel
 
-There is no second protocol and no transport switch to configure. Thinking level
-maps to the wire `reasoning_effort` parameter.
+### Endpoint election and failover
+
+qodercli probes its gateway candidates (`GET /algo/api/v1/ping`), elects the
+fastest healthy host and re-elects every 5 minutes. The hosts flap
+independently, so a pinned host hits TLS resets while qodercli stays healthy on
+another member of the pool. This provider mirrors that behavior for global
+requests (chat and `/model/list`):
+
+- probes both candidates, prefers the fastest healthy one, and caches the
+  election for 5 minutes
+- on a connection failure (`fetch failed`, `ECONNRESET`, connect timeout, …) or
+  gateway 502/503/504 it immediately retries the same request on the next
+  candidate
+- a host that fails (or stalls a stream) is put into a 5-minute cooldown and
+  moves to the end of the failover order while the other host is elected first
+
+Qoder CN keeps its single gateway (or VPC override).
+
+Thinking level maps to the wire `reasoning_effort` parameter.
 
 ### Queue auto-retry
 
@@ -103,30 +121,32 @@ export QODER_QUEUE_RETRY_MAX=3   # max automatic retries after a queue response 
 
 ### Quota guard
 
-When the account runs out of credits, the upstream answers the chat endpoint with HTTP 200 but never streams anything — the turn would hang with no output. The provider checks the quota endpoint before each request (cached for 60s) and fails fast with a friendly "额度已用完" message. As a fallback, a stream that delivers nothing for the idle window is aborted and reported:
+When the account runs out of credits, the upstream answers the chat endpoint with HTTP 200 but never streams anything — the turn would hang with no output. The provider checks the quota endpoint before each request (cached for 60s) and fails fast with a friendly "额度已用完" message. As a fallback, a stream that delivers nothing for the first-payload window (120s) or goes silent mid-stream for the idle window (300s, matching qodercli) is aborted and reported:
 
 ```bash
-export QODER_IDLE_TIMEOUT_MS=60000   # abort a stream with no data after N ms (default 60000; 0 disables)
+export QODER_FIRST_PAYLOAD_TIMEOUT_MS=120000  # wait for the first stream byte (default 120000; 0 disables)
+export QODER_IDLE_TIMEOUT_MS=300000           # abort a stream silent for N ms after data flowed (default 300000; 0 disables)
 ```
 
 ### Network safety
 
-All Qoder control requests and chat connection setup have an abortable timeout. A chat stream also has a total lifetime limit. Malformed SSE, premature EOF, and invalid tool arguments are reported as errors so pi can apply its bounded retry policy instead of treating a partial reply as successful:
+All Qoder control requests and chat connection setup have an abortable timeout. A chat stream also has an optional total lifetime limit (disabled by default, matching qodercli). Malformed SSE, premature EOF, and invalid tool arguments are reported as errors so pi can apply its bounded retry policy instead of treating a partial reply as successful:
 
 ```bash
 export QODER_HTTP_TIMEOUT_MS=60000    # control requests and chat connection (default 60000; 0 disables)
-export QODER_STREAM_TIMEOUT_MS=300000 # total open chat stream lifetime (default 300000; 0 disables)
+export QODER_STREAM_TIMEOUT_MS=0      # total open chat stream lifetime (default 0 = disabled; >0 enables)
 ```
 
 ## Endpoints
 
 Global:
 
-- PAT exchange: `https://openapi.qoder.sh/api/v1/jobToken/exchange`
-- User info: `https://openapi.qoder.sh/api/v1/userinfo`
-- Usage: `https://openapi.qoder.sh/api/v2/quota/usage`
-- Model list gateway: `https://api3.qoder.sh/algo/api/v2/model/list?Encode=1`
-- Chat: `https://api3.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation`
+- PAT exchange: `https://api.qoder.sh/api/v1/jobToken/exchange`
+- User info: `https://api.qoder.sh/api/v1/userinfo`
+- Usage: `https://api.qoder.sh/api/v2/quota/usage`
+- Model list gateway: `https://api.qoder.sh/algo/api/v2/model/list?Encode=1`
+- Chat: `https://api.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation`
+- Device token refresh: `https://api.qoder.sh/api/v1/deviceToken/refresh`
 
 China:
 
